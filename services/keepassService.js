@@ -698,8 +698,12 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
     return creds;
   }
 
+  var _dbLoading = null; // the ensureDbLoaded() in progress
   my.ensureDbLoaded = function (preloadedBuf) {
     if (_db) return Promise.resolve();
+    // Callers that just need the database share the load in progress: one download and
+    // decrypt, not one each. A refresh brings a newer file (preloadedBuf): loaded anyway.
+    if (_dbLoading && !preloadedBuf) return _dbLoading;
     console.log('[keepassService] _db is null, re-loading...');
     // Try to get masterKey from cached password first
     var keyPromise = _masterKey ? Promise.resolve(_masterKey) : 
@@ -709,7 +713,7 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
         }
         return _masterKey;
       });
-    return keyPromise.then(function(mk) {
+    var loading = keyPromise.then(function(mk) {
         if (!mk) throw new Error(i18n.t('Session expired. Please re-unlock the database.'));
       return (preloadedBuf ? Promise.resolve(preloadedBuf) : my.getChosenDatabaseFile()).then(function (buf) {
         var kdbxCreds = jsonCredentialsToKdbx(mk);
@@ -720,7 +724,11 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
           console.log('[perf] db-decrypt ' + Math.round(performance.now() - tDecrypt) + 'ms');
         });
       });
+    }).finally(function () {
+      if (_dbLoading === loading) _dbLoading = null;
     });
+    _dbLoading = loading;
+    return loading;
   };
 
   /*
@@ -1065,6 +1073,7 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
   my.resetForDatabaseSwitch = function () {
     _db = null;
     _masterKey = null;
+    _dbLoading = null; // a load still running is for the previous database
     // The recorded ETag/hash belong to the database that was open. With several
     // databases the next download must not be compared against the previous one.
     setLastDb({});
